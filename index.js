@@ -754,6 +754,100 @@
     }
   });
 
+  function tableRowsAsObjects(t) {
+    const res = db.exec(`SELECT * FROM "${t.name}"`);
+    const rows = res.length ? res[0].values : [];
+    return rows.map((row) => {
+      const obj = {};
+      t.columns.forEach((c, i) => {
+        obj[c.name] = row[i];
+      });
+      return obj;
+    });
+  }
+
+  function tableRowsAsArrays(t) {
+    const res = db.exec(`SELECT * FROM "${t.name}"`);
+    return res.length ? res[0].values : [];
+  }
+
+  el('btnExportCurrentCsv').addEventListener('click', () => {
+    if (!currentTable) {
+      toast('no table selected', true);
+      return;
+    }
+    const csv = rowsToCsv(
+      currentColumns.map((c) => c.name),
+      filteredRows,
+    );
+    downloadBlob(csv, currentTable + '.csv', 'text/csv');
+    toast('exported ' + currentTable + '.csv');
+    closeExportMenu();
+  });
+
+  el('btnExportCurrentJson').addEventListener('click', () => {
+    if (!currentTable) {
+      toast('no table selected', true);
+      return;
+    }
+    const objs = filteredRows.map((row) => {
+      const obj = {};
+      currentColumns.forEach((c, i) => {
+        obj[c.name] = row[i];
+      });
+      return obj;
+    });
+    downloadBlob(JSON.stringify(objs, null, 2), currentTable + '.json', 'application/json');
+    toast('exported ' + currentTable + '.json');
+    closeExportMenu();
+  });
+
+  async function exportAllTables(format) {
+    if (!tables.length) {
+      toast('no tables found', true);
+      return;
+    }
+    closeExportMenu();
+    showLoading('preparing export...');
+    try {
+      for (let i = 0; i < tables.length; i++) {
+        const t = tables[i];
+        if (format === 'csv') {
+          const rows = tableRowsAsArrays(t);
+          const csv = rowsToCsv(
+            t.columns.map((c) => c.name),
+            rows,
+          );
+          downloadBlob(csv, t.name + '.csv', 'text/csv');
+        } else {
+          const objs = tableRowsAsObjects(t);
+          downloadBlob(JSON.stringify(objs, null, 2), t.name + '.json', 'application/json');
+        }
+        await new Promise((r) => setTimeout(r, 180));
+      }
+      toast('exported ' + tables.length + ' tables as ' + format);
+    } finally {
+      hideLoading();
+    }
+  }
+
+  el('btnExportAllCsv').addEventListener('click', () => exportAllTables('csv'));
+  el('btnExportAllJson').addEventListener('click', () => exportAllTables('json'));
+
+  function closeExportMenu() {
+    el('exportMenuWrap').classList.remove('open');
+  }
+  el('btnExportMenu').addEventListener('click', (e) => {
+    e.stopPropagation();
+    el('exportMenuWrap').classList.toggle('open');
+  });
+  document.addEventListener('click', (e) => {
+    if (!el('exportMenuWrap').contains(e.target)) closeExportMenu();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeExportMenu();
+  });
+
   el('btnExportDb').addEventListener('click', () => {
     if (!db) return;
     const data = db.export();

@@ -31,6 +31,8 @@ Looking at a sqlite file usually means installing a desktop client, opening a te
 - **Row search** that filters across every column in the current table
 - **Row detail modal** for inspecting a single row's full values
 - **Copy as csv** for the currently filtered table view
+- **Export the current table** as a standalone `.csv` or `.json` file
+- **Export every table at once** as individual `.csv` or `.json` files
 
 ### Schema and structure
 
@@ -105,7 +107,6 @@ No file, query or row of data is ever sent to a server. Everything from parsing 
 - Multiple database tabs open at once
 - Editable cells with write back to the in memory database
 - Query history and saved query persistence across sessions
-- Export individual tables as csv or json files directly, not just clipboard copy
 
 ## Contributing
 

@@ -29,6 +29,33 @@
         </div>
         <div class="file-info" id="fileInfo"></div>
         <div class="header-actions" id="headerActions" style="display: none">
+          <div class="export-menu-wrap" id="exportMenuWrap">
+            <button class="ghost small" id="btnExportMenu">
+              <svg
+                class="btn-icon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+              >
+                <path
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5"
+                ></path>
+              </svg>
+              <span class="btn-label">export</span> tables
+            </button>
+            <div class="export-menu" id="exportMenu">
+              <div class="export-menu-label">current table</div>
+              <button class="export-menu-item" id="btnExportCurrentCsv">as csv</button>
+              <button class="export-menu-item" id="btnExportCurrentJson">as json</button>
+              <div class="export-menu-divider"></div>
+              <div class="export-menu-label">all tables</div>
+              <button class="export-menu-item" id="btnExportAllCsv">all tables as csv</button>
+              <button class="export-menu-item" id="btnExportAllJson">all tables as json</button>
+            </div>
+          </div>
           <button class="ghost small" id="btnExportDb">
             <svg
               class="btn-icon"

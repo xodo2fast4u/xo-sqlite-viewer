@@ -145,6 +145,73 @@ header {
   flex-shrink: 0;
 }
 
+.export-menu-wrap {
+  position: relative;
+}
+
+.export-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 200px;
+  background: var(--bg-light);
+  border: 1px solid var(--line-bright);
+  border-radius: 10px;
+  box-shadow: var(--shadow-l);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  opacity: 0;
+  transform: translateY(-6px);
+  pointer-events: none;
+  transition:
+    opacity 0.15s,
+    transform 0.15s;
+  z-index: 40;
+}
+
+.export-menu-wrap.open .export-menu {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.export-menu-label {
+  font-family: var(--font-heading);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-faint);
+  padding: 6px 10px 4px;
+}
+
+.export-menu-item {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: var(--text-muted);
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  justify-content: flex-start;
+  width: 100%;
+}
+
+.export-menu-item:hover {
+  background: var(--bg-lighter);
+  color: var(--text);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.export-menu-divider {
+  height: 1px;
+  background: var(--line);
+  margin: 5px 4px;
+}
+
 .menu-toggle {
   display: none;
   background: var(--bg-light);
@@ -1284,6 +1351,11 @@ table.schema-table tr:last-child td {
 
   .header-actions button span.btn-label {
     display: none;
+  }
+
+  .export-menu {
+    right: -8px;
+    min-width: 180px;
   }
 
   .view-toolbar input[type='text'] {
