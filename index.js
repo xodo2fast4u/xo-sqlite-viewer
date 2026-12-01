@@ -14,6 +14,7 @@
   let sortDir = 1;
   let currentPage = 1;
   let pageSize = 50;
+  let rowKeys = new WeakMap();
 
   const el = (id) => document.getElementById(id);
 
@@ -48,7 +49,7 @@
       return res;
     })
     .catch((err) => {
-      toast('failed to load sql engine, check your connection', true);
+      toast('failed to load sql engine. check your connection.', true);
       console.error(err);
     });
 
@@ -94,6 +95,182 @@
     el('sidebarBackdrop').classList.remove('visible');
   }
 
+  const EMPTY_QUERY_RESULT =
+    '<div class="query-hint">write a sql query and press run or cmd/ctrl + enter</div>';
+  const sessions = [];
+  let activeSessionId = null;
+  let nextSessionId = 1;
+
+  function findSession(id) {
+    return sessions.find((s) => s.id === id) || null;
+  }
+
+  function uniqueSessionName(name) {
+    const taken = sessions.map((s) => s.name);
+    if (!taken.includes(name)) return name;
+    let n = 2;
+    while (taken.includes(name + ' (' + n + ')')) n++;
+    return name + ' (' + n + ')';
+  }
+
+  function captureViewState() {
+    return {
+      db,
+      dbFileName,
+      dbFileSize,
+      tables,
+      currentTable,
+      currentColumns,
+      currentRows,
+      filteredRows,
+      sortCol,
+      sortDir,
+      currentPage,
+      rowKeys,
+      sql: el('sqlInput').value,
+      queryResult: el('queryResultWrap').innerHTML,
+      tableFilter: el('tableFilter').value,
+      rowSearch: el('rowSearch').value,
+    };
+  }
+
+  function applyViewState(state) {
+    db = state.db;
+    dbFileName = state.dbFileName;
+    dbFileSize = state.dbFileSize;
+    tables = state.tables;
+    currentTable = state.currentTable;
+    currentColumns = state.currentColumns;
+    currentRows = state.currentRows;
+    filteredRows = state.filteredRows;
+    sortCol = state.sortCol;
+    sortDir = state.sortDir;
+    currentPage = state.currentPage;
+    rowKeys = state.rowKeys;
+    el('sqlInput').value = state.sql;
+    el('queryResultWrap').innerHTML = state.queryResult;
+    el('tableFilter').value = state.tableFilter;
+    el('rowSearch').value = state.rowSearch;
+    saveDraft(state.sql);
+  }
+
+  function resetViewState(freshDb, name, size) {
+    db = freshDb;
+    dbFileName = name;
+    dbFileSize = size;
+    tables = [];
+    currentTable = null;
+    currentColumns = [];
+    currentRows = [];
+    filteredRows = [];
+    sortCol = null;
+    sortDir = 1;
+    currentPage = 1;
+    rowKeys = new WeakMap();
+    el('sqlInput').value = '';
+    el('queryResultWrap').innerHTML = EMPTY_QUERY_RESULT;
+    el('tableFilter').value = '';
+    el('rowSearch').value = '';
+    saveDraft('');
+  }
+
+  function saveActiveSession() {
+    const session = findSession(activeSessionId);
+    if (session) session.state = captureViewState();
+  }
+
+  function showWorkspace() {
+    el('dropzone').style.display = 'none';
+    el('workspace').classList.add('visible');
+    el('headerActions').style.display = 'flex';
+  }
+
+  function showEmptyWorkspace() {
+    el('dropzone').style.display = '';
+    el('workspace').classList.remove('visible');
+    el('headerActions').style.display = 'none';
+    el('fileInfo').innerHTML = '';
+    tables = [];
+    currentTable = null;
+    currentColumns = [];
+    currentRows = [];
+    filteredRows = [];
+    db = null;
+    renderTabBar();
+  }
+
+  function renderActiveSession() {
+    renderFileInfo();
+    renderTableList(el('tableFilter').value);
+    renderGrid();
+    renderJsonView();
+    renderStats();
+    renderSchemaView();
+    renderErdView();
+    renderSavedQueries();
+    renderTabBar();
+  }
+
+  function activateSession(id) {
+    if (id === activeSessionId) return;
+    const target = findSession(id);
+    if (!target || !target.state) return;
+    saveActiveSession();
+    activeSessionId = id;
+    applyViewState(target.state);
+    target.state = null;
+    renderActiveSession();
+  }
+
+  function closeSession(id) {
+    const index = sessions.findIndex((s) => s.id === id);
+    if (index === -1) return;
+    const wasActive = id === activeSessionId;
+    const [removed] = sessions.splice(index, 1);
+    if (wasActive) {
+      db.close();
+      activeSessionId = null;
+    } else if (removed.state) {
+      removed.state.db.close();
+    }
+    if (!sessions.length) {
+      activeSessionId = null;
+      showEmptyWorkspace();
+      return;
+    }
+    if (wasActive) {
+      activateSession(sessions[Math.min(index, sessions.length - 1)].id);
+    } else {
+      renderTabBar();
+    }
+  }
+
+  function renderTabBar() {
+    const bar = el('dbTabs');
+    bar.innerHTML = '';
+    bar.style.display = sessions.length ? 'flex' : 'none';
+    sessions.forEach((s) => {
+      const tab = document.createElement('div');
+      tab.className = 'db-tab' + (s.id === activeSessionId ? ' active' : '');
+      tab.title = s.name;
+      tab.addEventListener('click', () => activateSession(s.id));
+      const label = document.createElement('span');
+      label.className = 'db-tab-name';
+      label.textContent = s.name;
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'db-tab-close';
+      close.textContent = 'x';
+      close.setAttribute('aria-label', 'close ' + s.name);
+      close.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeSession(s.id);
+      });
+      tab.append(label, close);
+      bar.appendChild(tab);
+    });
+  }
+
   async function loadFile(file) {
     showLoading('reading file...');
     await sqlReady;
@@ -105,20 +282,16 @@
       const buf = await file.arrayBuffer();
       const uint8 = new Uint8Array(buf);
       showLoading('parsing database...');
-      db = new SQL.Database(uint8);
-      dbFileName = file.name;
-      dbFileSize = file.size;
+      const freshDb = new SQL.Database(uint8);
+      saveActiveSession();
+      resetViewState(freshDb, file.name, file.size);
       loadSchemaInfo();
-      el('dropzone').style.display = 'none';
-      el('workspace').classList.add('visible');
-      el('headerActions').style.display = 'flex';
-      renderFileInfo();
-      renderTableList();
+      const session = { id: nextSessionId++, name: uniqueSessionName(file.name), state: null };
+      sessions.push(session);
+      activeSessionId = session.id;
+      showWorkspace();
       if (tables.length) selectTable(tables[0].name);
-      renderStats();
-      renderSchemaView();
-      renderErdView();
-      renderSavedQueries();
+      renderActiveSession();
       hideLoading();
       toast('loaded ' + file.name);
     } catch (err) {
@@ -159,7 +332,24 @@
       const fks = getForeignKeys(name);
       const countRes = db.exec(`SELECT COUNT(*) FROM "${name}"`);
       const count = countRes.length ? countRes[0].values[0][0] : 0;
-      tables.push({ name, sql: createSql, columns: cols, foreignKeys: fks, rowCount: count });
+      const keyColumns = cols
+        .filter((c) => c.pk)
+        .sort((a, b) => a.pk - b.pk)
+        .map((c) => c.name);
+      const withoutRowid = /\bWITHOUT\s+ROWID\b/i.test(createSql || '');
+      const identity =
+        !withoutRowid ? 'rowid'
+        : keyColumns.length ? 'pk'
+        : 'none';
+      tables.push({
+        name,
+        sql: createSql,
+        columns: cols,
+        foreignKeys: fks,
+        rowCount: count,
+        identity,
+        keyColumns,
+      });
     });
   }
 
@@ -220,12 +410,168 @@
     el('rowSearch').value = '';
     const t = tables.find((x) => x.name === name);
     currentColumns = t.columns;
-    const res = db.exec(`SELECT * FROM "${name}"`);
-    currentRows = res.length ? res[0].values : [];
+    loadCurrentRows(t);
     filteredRows = currentRows.slice();
     renderTableList(el('tableFilter').value);
     renderGrid();
     renderJsonView();
+  }
+
+  function quoteIdent(name) {
+    return '"' + String(name).replace(/"/g, '""') + '"';
+  }
+
+  function currentTableMeta() {
+    return tables.find((t) => t.name === currentTable) || null;
+  }
+
+  function buildRowKey(names, values) {
+    return {
+      clause: names.map((n) => quoteIdent(n) + ' IS ?').join(' AND '),
+      params: values,
+      valid: values.every((v) => v !== null),
+    };
+  }
+
+  function loadCurrentRows(t) {
+    rowKeys = new WeakMap();
+    currentRows = [];
+    if (t.identity === 'rowid') {
+      const res = db.exec(`SELECT rowid AS __rowid, * FROM ${quoteIdent(t.name)}`);
+      if (res.length) {
+        res[0].values.forEach((values) => {
+          const row = values.slice(1);
+          rowKeys.set(row, buildRowKey(['rowid'], [values[0]]));
+          currentRows.push(row);
+        });
+      }
+      return;
+    }
+    const res = db.exec(`SELECT * FROM ${quoteIdent(t.name)}`);
+    if (!res.length) return;
+    const keyIndexes = t.keyColumns.map((n) => t.columns.findIndex((c) => c.name === n));
+    res[0].values.forEach((row) => {
+      if (t.identity === 'pk') {
+        rowKeys.set(
+          row,
+          buildRowKey(
+            t.keyColumns,
+            keyIndexes.map((i) => row[i]),
+          ),
+        );
+      }
+      currentRows.push(row);
+    });
+  }
+
+  function applyRowFilter() {
+    const q = el('rowSearch').value.toLowerCase();
+    filteredRows =
+      q ?
+        currentRows.filter((row) =>
+          row.some((v) => v !== null && String(v).toLowerCase().includes(q)),
+        )
+      : currentRows.slice();
+  }
+
+  function reloadCurrentTable() {
+    if (!currentTable) return;
+    const meta = currentTableMeta();
+    if (!meta) {
+      currentTable = null;
+      currentColumns = [];
+      currentRows = [];
+      filteredRows = [];
+      renderTableList(el('tableFilter').value);
+      renderGrid();
+      renderJsonView();
+      return;
+    }
+    currentColumns = meta.columns;
+    loadCurrentRows(meta);
+    applyRowFilter();
+    renderGrid();
+    renderJsonView();
+  }
+
+  function parseCellInput(text) {
+    return /^null$/i.test(text) ? null : text;
+  }
+
+  function startCellEdit(td, row, colIdx) {
+    const meta = currentTableMeta();
+    if (!meta || !row) return;
+    if (meta.identity === 'none') {
+      toast('this table has no rowid or primary key, so cells cannot be edited.', true);
+      return;
+    }
+    const key = rowKeys.get(row);
+    if (!key || !key.valid) {
+      toast('this row has no usable key, so it cannot be edited.', true);
+      return;
+    }
+    if (row[colIdx] instanceof Uint8Array) {
+      toast('binary values cannot be edited here.', true);
+      return;
+    }
+    const original = row[colIdx];
+    const initial = original === null ? '' : String(original);
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'cell-input';
+    input.value = initial;
+    input.placeholder = 'NULL';
+    td.classList.add('cell-editing');
+    td.textContent = '';
+    td.appendChild(input);
+    input.focus();
+    input.select();
+
+    let settled = false;
+    const finish = (save) => {
+      if (settled) return;
+      settled = true;
+      if (save && input.value !== initial) {
+        saveCell(row, colIdx, parseCellInput(input.value));
+      } else {
+        renderGrid();
+      }
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        finish(true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener('blur', () => finish(true));
+  }
+
+  function saveCell(row, colIdx, value) {
+    const meta = currentTableMeta();
+    const key = rowKeys.get(row);
+    const column = meta.columns[colIdx];
+    try {
+      const matched = db.exec(
+        `SELECT COUNT(*) FROM ${quoteIdent(meta.name)} WHERE ${key.clause}`,
+        key.params,
+      );
+      const count = matched.length ? matched[0].values[0][0] : 0;
+      if (count !== 1) {
+        toast('row matched ' + count + ' records, so nothing was changed.', true);
+      } else {
+        db.run(
+          `UPDATE ${quoteIdent(meta.name)} SET ${quoteIdent(column.name)} = ? WHERE ${key.clause}`,
+          [value, ...key.params],
+        );
+        toast('updated ' + column.name);
+      }
+    } catch (err) {
+      toast('update failed: ' + err.message, true);
+    }
+    reloadCurrentTable();
   }
 
   document.querySelectorAll('.tab').forEach((tab) => {
@@ -251,11 +597,11 @@
   function renderGrid() {
     const wrap = el('gridWrap');
     if (!currentTable) {
-      wrap.innerHTML = `<div class="empty-state">no table selected</div>`;
+      wrap.innerHTML = `<div class="empty-state">no table selected.</div>`;
       return;
     }
     if (!filteredRows.length) {
-      wrap.innerHTML = `<div class="empty-state">no rows match</div>`;
+      wrap.innerHTML = `<div class="empty-state">no rows match.</div>`;
       renderPagination();
       return;
     }
@@ -298,7 +644,7 @@
         } else if (ci === pkIdx) {
           cls = 'pk-val';
         }
-        html += `<td class="${cls}" title="${escapeHtml(display)}">${escapeHtml(display)}</td>`;
+        html += `<td class="${cls}" data-col="${ci}" title="${escapeHtml(display)}">${escapeHtml(display)}</td>`;
       });
       html += `</tr>`;
     });
@@ -317,10 +663,17 @@
       });
     });
 
-    wrap.querySelectorAll('tbody tr').forEach((tr) => {
-      tr.addEventListener('click', () => {
-        const idx = parseInt(tr.dataset.rowidx);
+    wrap.querySelectorAll('tbody td.row-num').forEach((td) => {
+      td.addEventListener('click', () => {
+        const idx = parseInt(td.parentElement.dataset.rowidx);
         showRowDetail(rows[idx]);
+      });
+    });
+
+    wrap.querySelectorAll('tbody td[data-col]').forEach((td) => {
+      td.addEventListener('dblclick', () => {
+        const idx = parseInt(td.parentElement.dataset.rowidx);
+        startCellEdit(td, rows[idx], parseInt(td.dataset.col));
       });
     });
 
@@ -369,15 +722,8 @@
     renderGrid();
   });
 
-  el('rowSearch').addEventListener('input', (e) => {
-    const q = e.target.value.toLowerCase();
-    if (!q) {
-      filteredRows = currentRows.slice();
-    } else {
-      filteredRows = currentRows.filter((row) =>
-        row.some((v) => v !== null && String(v).toLowerCase().includes(q)),
-      );
-    }
+  el('rowSearch').addEventListener('input', () => {
+    applyRowFilter();
     currentPage = 1;
     renderGrid();
   });
@@ -387,7 +733,7 @@
       currentColumns.map((c) => c.name),
       filteredRows,
     );
-    navigator.clipboard.writeText(csv).then(() => toast('csv copied to clipboard'));
+    navigator.clipboard.writeText(csv).then(() => toast('csv copied to clipboard.'));
   });
 
   function rowsToCsv(headers, rows) {
@@ -425,7 +771,7 @@
 
   function renderJsonView() {
     if (!currentTable) {
-      el('jsonWrap').innerHTML = `<div class="empty-state">no table selected</div>`;
+      el('jsonWrap').innerHTML = `<div class="empty-state">no table selected.</div>`;
       return;
     }
     const objs = filteredRows.map((row) => {
@@ -468,7 +814,7 @@
     });
     navigator.clipboard
       .writeText(JSON.stringify(objs, null, 2))
-      .then(() => toast('json copied to clipboard'));
+      .then(() => toast('json copied to clipboard.'));
   });
 
   el('btnDownloadJson').addEventListener('click', () => {
@@ -499,7 +845,7 @@
   function renderSchemaView() {
     const wrap = el('schemaWrap');
     if (!tables.length) {
-      wrap.innerHTML = `<div class="empty-state">no tables found</div>`;
+      wrap.innerHTML = `<div class="empty-state">no tables found.</div>`;
       return;
     }
     let html = '';
@@ -530,7 +876,7 @@
   function renderErdView() {
     const wrap = el('erdWrap');
     if (!tables.length) {
-      wrap.innerHTML = `<div class="erd-empty">no tables found</div>`;
+      wrap.innerHTML = `<div class="erd-empty">no tables found.</div>`;
       return;
     }
 
@@ -597,9 +943,9 @@
         const y1 =
           colIdx >= 0 && colIdx < maxColsShown ? colY(from, colIdx) : from.y + headerHeight / 2 + 4;
         const y2 =
-          targetIdx >= 0 && targetIdx < maxColsShown
-            ? colY(to, targetIdx)
-            : to.y + headerHeight / 2 + 4;
+          targetIdx >= 0 && targetIdx < maxColsShown ?
+            colY(to, targetIdx)
+          : to.y + headerHeight / 2 + 4;
         const fromRight = from.x + from.w;
         const toLeft = to.x;
         let x1, x2, midX;
@@ -633,8 +979,14 @@
       p.cols.forEach((c, i) => {
         const isFk = t.foreignKeys.some((f) => f.from === c.name);
         const cy = colY(p, i);
-        const dotCls = c.pk ? 'col-dot pk' : isFk ? 'col-dot fk' : 'col-dot';
-        const textCls = c.pk ? 'erd-col pk' : isFk ? 'erd-col fk' : 'erd-col';
+        const dotCls =
+          c.pk ? 'col-dot pk'
+          : isFk ? 'col-dot fk'
+          : 'col-dot';
+        const textCls =
+          c.pk ? 'erd-col pk'
+          : isFk ? 'erd-col fk'
+          : 'erd-col';
         svg += `<circle class="${dotCls}" cx="${p.x + 16}" cy="${cy - 4}" r="3"></circle>`;
         svg += `<text class="${textCls}" x="${p.x + 26}" y="${cy}">${escapeHtml(c.name)}</text>`;
       });
@@ -653,7 +1005,7 @@
   function renderStats() {
     const wrap = el('statsWrap');
     if (!tables.length) {
-      wrap.innerHTML = `<div class="empty-state">no tables found</div>`;
+      wrap.innerHTML = `<div class="empty-state">no tables found.</div>`;
       return;
     }
     const totalRows = tables.reduce((sum, t) => sum + t.rowCount, 0);
@@ -703,10 +1055,7 @@
       const chip = document.createElement('div');
       chip.className = 'saved-query-chip';
       chip.textContent = q.label;
-      chip.addEventListener('click', () => {
-        el('sqlInput').value = q.sql;
-        runQuery();
-      });
+      chip.addEventListener('click', () => runSavedSql(q.sql));
       wrap.appendChild(chip);
     });
   }
@@ -717,13 +1066,15 @@
     if (!sql) return;
     try {
       const res = db.exec(sql);
+      recordHistory(sql, { ok: true, rows: res.length ? res[0].values.length : null });
       if (!res.length) {
-        resultWrap.innerHTML = `<div class="query-hint">query ran with no result rows</div>`;
+        resultWrap.innerHTML = `<div class="query-hint">query ran with no result rows.</div>`;
         loadSchemaInfo();
         renderTableList(el('tableFilter').value);
         renderStats();
         renderSchemaView();
         renderErdView();
+        reloadCurrentTable();
         return;
       }
       const { columns, values } = res[0];
@@ -733,18 +1084,260 @@
       values.forEach((row, ri) => {
         html += `<tr><td class="row-num">${ri + 1}</td>`;
         row.forEach((v) => {
-          let cls = v === null ? 'null-val' : typeof v === 'number' ? 'num-val' : '';
+          let cls =
+            v === null ? 'null-val'
+            : typeof v === 'number' ? 'num-val'
+            : '';
           html += `<td class="${cls}">${escapeHtml(v === null ? 'null' : v)}</td>`;
         });
         html += `</tr>`;
       });
       html += `</tbody></table>`;
       resultWrap.innerHTML = html;
-      toast(values.length + ' rows returned');
+      toast(values.length + ' rows returned.');
     } catch (err) {
+      recordHistory(sql, { ok: false, error: err.message });
       resultWrap.innerHTML = `<div class="query-error">${escapeHtml(err.message)}</div>`;
     }
   }
+
+  const QUERY_LIBRARY_KEY = 'xo-sqlite-viewer:query-library';
+  const QUERY_DRAFT_KEY = 'xo-sqlite-viewer:query-draft';
+  const HISTORY_LIMIT = 100;
+
+  function readStorage(key) {
+    try {
+      return window.localStorage.getItem(key);
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function writeStorage(key, value) {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  const THEME_KEY = 'xo-sqlite-viewer:theme';
+  const systemThemeQuery = window.matchMedia('(prefers-color-scheme: light)');
+
+  function storedThemePreference() {
+    const value = readStorage(THEME_KEY);
+    return value === 'light' || value === 'dark' ? value : 'system';
+  }
+
+  function resolveTheme(preference) {
+    if (preference === 'system') return systemThemeQuery.matches ? 'light' : 'dark';
+    return preference;
+  }
+
+  function applyThemePreference(preference) {
+    document.documentElement.dataset.theme = resolveTheme(preference);
+    el('themeSwitch')
+      .querySelectorAll('[data-theme-option]')
+      .forEach((option) => {
+        option.setAttribute('aria-pressed', String(option.dataset.themeOption === preference));
+      });
+  }
+
+  el('themeSwitch').addEventListener('click', (e) => {
+    const option = e.target.closest('[data-theme-option]');
+    if (!option) return;
+    writeStorage(THEME_KEY, option.dataset.themeOption);
+    applyThemePreference(option.dataset.themeOption);
+  });
+
+  systemThemeQuery.addEventListener('change', () => {
+    if (storedThemePreference() === 'system') applyThemePreference('system');
+  });
+
+  applyThemePreference(storedThemePreference());
+
+  function isSavedQuery(q) {
+    return !!q && typeof q.name === 'string' && typeof q.sql === 'string';
+  }
+
+  function isHistoryEntry(h) {
+    return !!h && typeof h.sql === 'string' && typeof h.at === 'number';
+  }
+
+  function loadQueryLibrary() {
+    const empty = { saved: [], history: [] };
+    try {
+      const parsed = JSON.parse(readStorage(QUERY_LIBRARY_KEY) || 'null');
+      if (!parsed || typeof parsed !== 'object') return empty;
+      return {
+        saved: Array.isArray(parsed.saved) ? parsed.saved.filter(isSavedQuery) : [],
+        history: Array.isArray(parsed.history) ? parsed.history.filter(isHistoryEntry) : [],
+      };
+    } catch (err) {
+      return empty;
+    }
+  }
+
+  let library = loadQueryLibrary();
+
+  function persistQueryLibrary() {
+    writeStorage(QUERY_LIBRARY_KEY, JSON.stringify(library));
+  }
+
+  function saveDraft(sql) {
+    writeStorage(QUERY_DRAFT_KEY, sql);
+  }
+
+  function loadIntoEditor(sql) {
+    el('sqlInput').value = sql;
+    saveDraft(sql);
+    el('sqlInput').focus();
+  }
+
+  function runSavedSql(sql) {
+    loadIntoEditor(sql);
+    runQuery();
+  }
+
+  function recordHistory(sql, outcome) {
+    library.history = [
+      { sql, at: Date.now(), db: dbFileName, ...outcome },
+      ...library.history.filter((h) => h.sql !== sql),
+    ].slice(0, HISTORY_LIMIT);
+    persistQueryLibrary();
+    renderHistoryList();
+  }
+
+  function saveCurrentQuery() {
+    const sql = el('sqlInput').value.trim();
+    if (!sql) {
+      toast('write a query before saving it.', true);
+      return;
+    }
+    const typedName = el('saveQueryName').value.trim();
+    const name = typedName || sql.replace(/\s+/g, ' ').slice(0, 48);
+    const existing = library.saved.find((s) => s.name.toLowerCase() === name.toLowerCase());
+    if (existing) existing.sql = sql;
+    else library.saved.push({ name, sql });
+    el('saveQueryName').value = '';
+    persistQueryLibrary();
+    renderSavedList();
+    toast((existing ? 'updated ' : 'saved ') + name);
+  }
+
+  function buildLibraryItem(primary, secondary, actions, extraClass) {
+    const item = document.createElement('div');
+    item.className = 'library-item' + (extraClass ? ' ' + extraClass : '');
+    const body = document.createElement('div');
+    body.className = 'library-item-body';
+    const title = document.createElement('div');
+    title.className = 'library-item-title';
+    title.textContent = primary;
+    const sub = document.createElement('div');
+    sub.className = 'library-item-sub';
+    sub.textContent = secondary;
+    body.append(title, sub);
+    const buttons = document.createElement('div');
+    buttons.className = 'library-item-actions';
+    actions.forEach(([label, handler]) => {
+      const btn = document.createElement('button');
+      btn.className = 'ghost small';
+      btn.textContent = label;
+      btn.addEventListener('click', handler);
+      buttons.appendChild(btn);
+    });
+    item.append(body, buttons);
+    return item;
+  }
+
+  function renderSavedList() {
+    const list = el('savedList');
+    el('savedCount').textContent = library.saved.length;
+    list.innerHTML = '';
+    if (!library.saved.length) {
+      list.innerHTML = '<div class="library-empty">no saved queries yet.</div>';
+      return;
+    }
+    library.saved.forEach((q) => {
+      list.appendChild(
+        buildLibraryItem(q.name, q.sql, [
+          ['load', () => loadIntoEditor(q.sql)],
+          ['run', () => runSavedSql(q.sql)],
+          [
+            'delete',
+            () => {
+              library.saved = library.saved.filter((s) => s !== q);
+              persistQueryLibrary();
+              renderSavedList();
+            },
+          ],
+        ]),
+      );
+    });
+  }
+
+  function describeOutcome(h) {
+    if (h.ok === false) return h.error || 'query failed';
+    if (h.rows === null || h.rows === undefined) return 'ran with no result rows';
+    return h.rows + ' rows returned';
+  }
+
+  function renderHistoryList() {
+    const list = el('historyList');
+    el('historyCount').textContent = library.history.length;
+    list.innerHTML = '';
+    if (!library.history.length) {
+      list.innerHTML = '<div class="library-empty">queries you run will appear here.</div>';
+      return;
+    }
+    library.history.forEach((h) => {
+      const when = new Date(h.at).toLocaleString();
+      const where = h.db ? ' on ' + h.db : '';
+      list.appendChild(
+        buildLibraryItem(
+          h.sql,
+          when + where + ' | ' + describeOutcome(h),
+          [
+            ['load', () => loadIntoEditor(h.sql)],
+            ['run', () => runSavedSql(h.sql)],
+          ],
+          h.ok === false ? 'failed' : '',
+        ),
+      );
+    });
+  }
+
+  el('btnSaveQuery').addEventListener('click', saveCurrentQuery);
+  el('saveQueryName').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      saveCurrentQuery();
+    }
+  });
+  el('btnClearHistory').addEventListener('click', () => {
+    if (!library.history.length) return;
+    if (!window.confirm('clear all query history?')) return;
+    library.history = [];
+    persistQueryLibrary();
+    renderHistoryList();
+    toast('query history cleared.');
+  });
+  el('sqlInput').addEventListener('input', (e) => saveDraft(e.target.value));
+  document.querySelectorAll('.library-tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      document
+        .querySelectorAll('.library-tab')
+        .forEach((t) => t.classList.toggle('active', t === tab));
+      document
+        .querySelectorAll('.library-panel')
+        .forEach((p) =>
+          p.classList.toggle('active', p.id === 'lib' + capitalize(tab.dataset.library)),
+        );
+    });
+  });
+  el('sqlInput').value = readStorage(QUERY_DRAFT_KEY) || '';
+  renderSavedList();
+  renderHistoryList();
 
   el('btnRunQuery').addEventListener('click', runQuery);
   el('sqlInput').addEventListener('keydown', (e) => {
@@ -773,7 +1366,7 @@
 
   el('btnExportCurrentCsv').addEventListener('click', () => {
     if (!currentTable) {
-      toast('no table selected', true);
+      toast('no table selected.', true);
       return;
     }
     const csv = rowsToCsv(
@@ -787,7 +1380,7 @@
 
   el('btnExportCurrentJson').addEventListener('click', () => {
     if (!currentTable) {
-      toast('no table selected', true);
+      toast('no table selected.', true);
       return;
     }
     const objs = filteredRows.map((row) => {
@@ -804,7 +1397,7 @@
 
   async function exportAllTables(format) {
     if (!tables.length) {
-      toast('no tables found', true);
+      toast('no tables found.', true);
       return;
     }
     closeExportMenu();
@@ -825,7 +1418,7 @@
         }
         await new Promise((r) => setTimeout(r, 180));
       }
-      toast('exported ' + tables.length + ' tables as ' + format);
+      toast('exported ' + tables.length + ' tables as ' + format + '.');
     } finally {
       hideLoading();
     }
